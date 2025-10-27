@@ -29,6 +29,8 @@ struct Config {
     download_concurrency: usize,
     test_duration: u64,
     report_result: bool,
+    tx_only: bool,  // 只发送
+    rx_only: bool,  // 只接收
 }
 
 impl Config {
@@ -46,6 +48,8 @@ impl Config {
             download_concurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
             test_duration: DEFAULT_TEST_DURATION,
             report_result: true,
+            tx_only: false,
+            rx_only: false,
         };
 
         let mut i = 1;
@@ -89,6 +93,12 @@ impl Config {
                         return Err("缺少测试时长参数".to_string());
                     }
                 }
+                "-tx" | "--tx-only" => {
+                    config.tx_only = true;
+                }
+                "-rx" | "--rx-only" => {
+                    config.rx_only = true;
+                }
                 "--no-report" => {
                     config.report_result = false;
                 }
@@ -97,6 +107,11 @@ impl Config {
                 }
             }
             i += 1;
+        }
+
+        // 验证 tx_only 和 rx_only 不能同时设置
+        if config.tx_only && config.rx_only {
+            return Err("不能同时使用 -tx 和 -rx 参数".to_string());
         }
 
         Ok(config)
@@ -112,12 +127,15 @@ impl Config {
         println!("  -u, --upload-threads <数量>   上传线程数 (默认: {})", DEFAULT_UPLOAD_CONCURRENCY);
         println!("  -d, --download-threads <数量> 下载线程数 (默认: {})", DEFAULT_DOWNLOAD_CONCURRENCY);
         println!("  -t, --duration <秒数>         测试时长 (默认: {}秒)", DEFAULT_TEST_DURATION);
+        println!("  -tx, --tx-only                仅测试上传速度");
+        println!("  -rx, --rx-only                仅测试下载速度");
         println!("  --no-report                   不回传测试结果");
         println!("  -h, --help                    显示此帮助信息");
         println!();
         println!("示例:");
         println!("  {} -s 192.168.1.1:3000 -u 16 -d 16 -t 60", PKG_NAME);
-        println!("  {} --server example.com:8080 --no-report", PKG_NAME);
+        println!("  {} --server example.com:8080 --tx-only", PKG_NAME);
+        println!("  {} -s 192.168.1.1:3000 -rx -d 32", PKG_NAME);
     }
 }
 
@@ -480,19 +498,27 @@ async fn progress_monitor(stats: Stats, duration: Duration, stop_flag: Arc<Atomi
         let progress = (elapsed / duration.as_secs_f64() * 100.0).min(100.0);
 
         // 准备显示内容
-        let lines = vec![
+        let mut lines = vec![
             "📊 测速进行中...".to_string(),
             format!("进度: [{:3.0}%] {:.1}s / {:.0}s", progress, elapsed, duration.as_secs_f64()),
             format!("服务器: {}", config.server_addr),
             String::new(),
-            "📤 上传速度:".to_string(),
-            format!("  实时: {:8.2} Mbps  |  平均: {:8.2} Mbps", upload_speed, avg_upload_mbps),
-            String::new(),
-            "📥 下载速度:".to_string(),
-            format!("  实时: {:8.2} Mbps  |  平均: {:8.2} Mbps", download_speed, avg_download_mbps),
-            String::new(),
-            format!("⏱️  平均延时: {:6.0} ms", avg_latency),
         ];
+
+        // 根据模式显示相应的速度信息
+        if !config.rx_only {
+            lines.push("📤 上传速度:".to_string());
+            lines.push(format!("  实时: {:8.2} Mbps  |  平均: {:8.2} Mbps", upload_speed, avg_upload_mbps));
+            lines.push(String::new());
+        }
+
+        if !config.tx_only {
+            lines.push("📥 下载速度:".to_string());
+            lines.push(format!("  实时: {:8.2} Mbps  |  平均: {:8.2} Mbps", download_speed, avg_download_mbps));
+            lines.push(String::new());
+        }
+
+        lines.push(format!("⏱️  平均延时: {:6.0} ms", avg_latency));
 
         let table = TablePrinter::new(TablePrinter::calculate_width_with_max(&lines, max_width));
 
@@ -516,7 +542,6 @@ async fn progress_monitor(stats: Stats, duration: Duration, stop_flag: Arc<Atomi
 }
 
 // 回传测试结果
-// 回传测试结果
 async fn report_result(
     config: Config,
     upload_mbps: f64,
@@ -529,8 +554,6 @@ async fn report_result(
         "http://{}/result?download={:.0}&upload={:.0}&ping={:.0}&uploadBytes={}&downloadBytes={}",
         config.server_addr, download_mbps, upload_mbps, ping_ms, upload_bytes, download_bytes
     );
-
-    //println!("正在回传结果到: {}", result_url);
 
     let pool = match ConnectionPool::new(&result_url) {
         Ok(p) => p,
@@ -600,14 +623,26 @@ async fn main() {
     };
 
     // 准备启动信息
-    let startup_lines = vec![
+    let mut startup_lines = vec![
         format!("🚀 {} v{}", PKG_NAME, VERSION),
         format!("测试服务器: {}", config.server_addr),
-        format!("上传线程数: {}", config.upload_concurrency),
-        format!("下载线程数: {}", config.download_concurrency),
-        format!("测试时长: {}秒", config.test_duration),
-        format!("结果回传: {}", if config.report_result { "开启" } else { "关闭" }),
     ];
+
+    // 根据模式显示不同的信息
+    if config.tx_only {
+        startup_lines.push("测试模式: 仅上传 (TX-Only)".to_string());
+        startup_lines.push(format!("上传线程数: {}", config.upload_concurrency));
+    } else if config.rx_only {
+        startup_lines.push("测试模式: 仅下载 (RX-Only)".to_string());
+        startup_lines.push(format!("下载线程数: {}", config.download_concurrency));
+    } else {
+        startup_lines.push("测试模式: 双向测试".to_string());
+        startup_lines.push(format!("上传线程数: {}", config.upload_concurrency));
+        startup_lines.push(format!("下载线程数: {}", config.download_concurrency));
+    }
+
+    startup_lines.push(format!("测试时长: {}秒", config.test_duration));
+    startup_lines.push(format!("结果回传: {}", if config.report_result { "开启" } else { "关闭" }));
 
     // 计算启动信息的表格宽度
     let startup_max = startup_lines.iter()
@@ -641,24 +676,29 @@ async fn main() {
         progress_monitor(progress_stats, duration, progress_stop, progress_config).await;
     });
 
-    // 启动下载任务
-    for _ in 0..config.download_concurrency {
-        let stats_clone = stats.clone();
-        let config_clone = config.clone();
-        let handle = tokio::spawn(async move {
-            download_test(stats_clone, config_clone, duration).await;
-        });
-        handles.push(handle);
+    // 根据模式启动相应的测试任务
+    // 启动下载任务 (仅在非 tx-only 模式下)
+    if !config.tx_only {
+        for _ in 0..config.download_concurrency {
+            let stats_clone = stats.clone();
+            let config_clone = config.clone();
+            let handle = tokio::spawn(async move {
+                download_test(stats_clone, config_clone, duration).await;
+            });
+            handles.push(handle);
+        }
     }
 
-    // 启动上传任务
-    for _ in 0..config.upload_concurrency {
-        let stats_clone = stats.clone();
-        let config_clone = config.clone();
-        let handle = tokio::spawn(async move {
-            upload_test(stats_clone, config_clone, duration).await;
-        });
-        handles.push(handle);
+    // 启动上传任务 (仅在非 rx-only 模式下)
+    if !config.rx_only {
+        for _ in 0..config.upload_concurrency {
+            let stats_clone = stats.clone();
+            let config_clone = config.clone();
+            let handle = tokio::spawn(async move {
+                upload_test(stats_clone, config_clone, duration).await;
+            });
+            handles.push(handle);
+        }
     }
 
     // 等待所有测试任务完成
@@ -680,18 +720,30 @@ async fn main() {
     let max_result_text = "📥 下载平均速度: 100000.00 Mbps";
     let max_result_width = TablePrinter::display_width(max_result_text);
 
-    let result_lines = vec![
+    let mut result_lines = vec![
         "🎉 测试完成!".to_string(),
         format!("测试服务器: {}", config.server_addr),
         String::new(),
-        format!("📤 上传平均速度: {:.2} Mbps", upload_mbps),
-        format!("📥 下载平均速度: {:.2} Mbps", download_mbps),
-        format!("⏱️  平均延时: {:.0} ms", avg_latency),
-        String::new(),
-        "📊 数据统计:".to_string(),
-        format!("  上传数据量: {:.2} GB", upload_bytes as f64 / 1_000_000_000.0),
-        format!("  下载数据量: {:.2} GB", download_bytes as f64 / 1_000_000_000.0),
     ];
+
+    // 根据模式显示相应的结果
+    if !config.rx_only {
+        result_lines.push(format!("📤 上传平均速度: {:.2} Mbps", upload_mbps));
+    }
+    if !config.tx_only {
+        result_lines.push(format!("📥 下载平均速度: {:.2} Mbps", download_mbps));
+    }
+
+    result_lines.push(format!("⏱️  平均延时: {:.0} ms", avg_latency));
+    result_lines.push(String::new());
+    result_lines.push("📊 数据统计:".to_string());
+
+    if !config.rx_only {
+        result_lines.push(format!("  上传数据量: {:.2} GB", upload_bytes as f64 / 1_000_000_000.0));
+    }
+    if !config.tx_only {
+        result_lines.push(format!("  下载数据量: {:.2} GB", download_bytes as f64 / 1_000_000_000.0));
+    }
 
     let result_table = TablePrinter::new(TablePrinter::calculate_width_with_max(&result_lines, max_result_width));
 
@@ -716,7 +768,6 @@ async fn main() {
     // 回传结果
     if config.report_result {
         report_result(config, upload_mbps, download_mbps, avg_latency, upload_bytes, download_bytes).await;
-
     }
 
     println!();
