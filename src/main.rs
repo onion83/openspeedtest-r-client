@@ -133,9 +133,9 @@ impl Config {
         println!("  -h, --help                    显示此帮助信息");
         println!();
         println!("示例:");
-        println!("  {} -s 192.168.1.1:3000 -u 16 -d 16 -t 60", PKG_NAME);
+        println!("  {} -s 127.0.0.1:3000 -u 16 -d 16 -t 60", PKG_NAME);
         println!("  {} --server example.com:8080 --tx-only", PKG_NAME);
-        println!("  {} -s 192.168.1.1:3000 -rx -d 32", PKG_NAME);
+        println!("  {} -s 127.0.0.1:3000 -rx -d 32", PKG_NAME);
     }
 }
 

@@ -1,1 +1,25 @@
 /target
+/Cargo.lock
+/_release
+.DS_Store
+/.idea/
+
+# 归档与日志（build-all.sh 产物、手动打包）
+/*.tar.gz
+/*.zip
+/*.tgz
+*.log
+
+# 编辑器与其他工具
+/.vscode/
+*.swp
+*.swo
+Thumbs.db
+
+# AI 助手
+/.codebuddy/
+CODEBUDDY.md
+CLAUDE.md
+/.claude/
+/.cursor/
+.cursorrules
