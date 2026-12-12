@@ -14,7 +14,7 @@ const DEFAULT_SERVER_ADDR: &str = "127.0.0.1:3000";
 const DEFAULT_UPLOAD_CONCURRENCY: usize = 8;
 const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
 const DEFAULT_TEST_DURATION: u64 = 30;
-const CHUNK_SIZE: usize = 2 * 1024 * 1024; // 2MB
+const CHUNK_SIZE: usize = 32 * 1024 * 1024; // 32MB：与下载 30MB 请求粒度对齐
 const CONNECTION_POOL_SIZE: usize = 4;
 
 // 从 Cargo.toml 获取版本号
