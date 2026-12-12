@@ -1,0 +1,245 @@
+# Build openspeedtest-r-client for four platforms, publish a GitHub Release,
+# and push a multi-arch image to GHCR. Manual trigger only
+# (Actions -> "Build and Release" -> Run workflow), mirroring the
+# SmartDNS Pro Max release flow:
+#
+#   Release tag:  Release-YYMMDD   (Asia/Shanghai date, formal release,
+#                                   same-day re-run overwrites assets)
+#   Packages:     openspeedtest-r-client-v<version>-<platform>.tar.gz (.zip on Windows)
+#                   linux-amd64 / linux-arm64 (static musl)
+#                   windows-amd64 (gnu) / macos-arm64 (native runner)
+#   Docker:       ghcr.io/<owner>/openspeedtest-r-client:latest
+#                 ghcr.io/<owner>/openspeedtest-r-client:<YYMMDD>
+#                 (multi-arch amd64+arm64, scratch + static musl binary)
+#
+# Targets and package naming follow build-all.sh (the repo has no
+# Makefile). Linux/Windows cross-compile with cargo-zigbuild; macOS
+# builds natively on an arm64 runner. No extra secrets: release and
+# GHCR both authenticate with the workflow's own GITHUB_TOKEN.
+# Publishing the image can be skipped with the "publish_ghcr" input.
+
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_ghcr:
+        description: "Publish release image to ghcr.io (multi-arch)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    outputs:
+      date: ${{ steps.meta.outputs.date }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compute date tag and version
+        id: meta
+        run: |
+          echo "date=$(TZ=Asia/Shanghai date +%y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "version=$(grep '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            zigbuild: true
+          - platform: linux-arm64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04
+            zigbuild: true
+          - platform: windows-amd64
+            target: x86_64-pc-windows-gnu
+            runner: ubuntu-24.04
+            zigbuild: true
+          - platform: macos-arm64
+            target: aarch64-apple-darwin
+            runner: macos-latest
+            zigbuild: false
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install zig
+        if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ matrix.platform }}-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: |
+            ${{ matrix.platform }}-cargo-
+
+      - name: Build
+        run: |
+          if [ "${{ matrix.zigbuild }}" = "true" ]; then
+            cargo zigbuild --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.platform }}" = "windows-amd64" ]; then
+            (cd target/${{ matrix.target }}/release && \
+              zip -q "$GITHUB_WORKSPACE/dist/openspeedtest-r-client-v${VERSION}-${{ matrix.platform }}.zip" openspeedtest-r-client.exe)
+          else
+            tar czf "dist/openspeedtest-r-client-v${VERSION}-${{ matrix.platform }}.tar.gz" \
+              -C target/${{ matrix.target }}/release openspeedtest-r-client
+          fi
+          ls -lh dist
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: pkg-${{ matrix.platform }}
+          path: dist/*
+          retention-days: 30
+
+  release:
+    name: GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download packages
+        uses: actions/download-artifact@v7
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish Release-YYMMDD
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DATE: ${{ needs.prepare.outputs.date }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cd dist && sha256sum openspeedtest-r-client-* > SHA256SUMS.txt && ls -lh && cd ..
+          TAG="Release-${DATE}"
+          # Release notes: changes since the previous dated release
+          # (today's tag excluded so a same-day re-run still diffs
+          # against the previous day), deduped by subject.
+          git fetch --tags --quiet || true
+          PREV="$(git describe --tags --match 'Release-*' --exclude "${TAG}" --abbrev=0 HEAD 2>/dev/null || true)"
+          if [ -n "${PREV}" ]; then
+            echo "## Changes since ${PREV}" > release-notes.md
+            RANGE="${PREV}..HEAD"
+          else
+            echo "## Changes" > release-notes.md
+            RANGE="-30"
+          fi
+          echo >> release-notes.md
+          git log ${RANGE} --no-merges --pretty=format:'%s%x09%h' | \
+            awk -F '\t' '!seen[$1]++ { printf "- %s (%s)\n", $1, $2 }' >> release-notes.md
+          cat >> release-notes.md <<EOF
+
+          ## Docker
+
+          \`\`\`bash
+          docker run --rm ghcr.io/${{ github.repository_owner }}/openspeedtest-r-client:latest -s <server>:3000
+          \`\`\`
+
+          Add \`-tx\` / \`-rx\` for single-direction tests, \`-t <seconds>\` for duration.
+          EOF
+          gh release view "${TAG}" >/dev/null 2>&1 || \
+            gh release create "${TAG}" --target "${GITHUB_SHA}" \
+              --title "${TAG}" --notes-file release-notes.md
+          gh release upload "${TAG}" dist/* --clobber
+          gh release edit "${TAG}" --notes-file release-notes.md || true
+          echo "== https://github.com/${{ github.repository }}/releases/tag/${TAG} =="
+
+  docker:
+    name: docker (GHCR multi-arch)
+    needs: [prepare, build]
+    if: ${{ inputs.publish_ghcr != false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download linux packages
+        uses: actions/download-artifact@v7
+        with:
+          pattern: pkg-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Lay out docker context
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p docker-context/amd64 docker-context/arm64
+          tar xzf "dist/openspeedtest-r-client-v${VERSION}-linux-amd64.tar.gz" -C docker-context/amd64
+          tar xzf "dist/openspeedtest-r-client-v${VERSION}-linux-arm64.tar.gz" -C docker-context/arm64
+          file docker-context/amd64/openspeedtest-r-client docker-context/arm64/openspeedtest-r-client
+
+      - name: Lowercase image name
+        id: image
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository_owner }}' | tr 'A-Z' 'a-z')/openspeedtest-r-client"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Scratch + prebuilt static binary: buildx assembles both
+      # architectures in one push, no emulation needed.
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker-context
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.image.outputs.image }}:latest
+            ${{ steps.image.outputs.image }}:${{ needs.prepare.outputs.date }}
+
+      - name: Smoke test (run container, check --help)
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          DATE: ${{ needs.prepare.outputs.date }}
+        run: |
+          docker run --rm "${IMAGE}:${DATE}" -h | head -5
