@@ -13,19 +13,50 @@
 - **实时显示**：每 500 ms 刷新速度、平均值和进度，完成后回传服务端。
 - **跨平台单文件**：面向 Linux、macOS、Windows，无需浏览器或额外运行时。
 
-## 快速开始
+## 快速体验
 
-先启动配套服务端，再构建客户端：
+先启动配套服务端 [openspeedtest-r](https://github.com/onion83/openspeedtest-r)，再运行客户端。
+
+### 方式一：Docker（开箱即用，仅体验）
+
+使用 GHCR 上预构建的镜像，支持 `amd64` 与 `arm64`：
+
+```sh
+docker run --rm ghcr.io/onion83/openspeedtest-r-client:latest -s 192.168.1.20:3000
+
+# 仅上传，16 路并发，测试 30 秒
+docker run --rm ghcr.io/onion83/openspeedtest-r-client:latest \
+  -s 192.168.1.20:3000 --tx-only -u 16 -t 30
+```
+
+镜像基于 `scratch`，只含一个静态链接的可执行文件，无 shell、无额外依赖。Docker 默认 bridge 网络经 NAT 转发会有额外开销，测出的吞吐会低于链路真实上限，仅适合快速体验；追求极限性能时可用 `--network host`（仅 Linux）绕过 NAT，或改用二进制方式。
+
+### 方式二：二进制（最大性能，推荐）
+
+从 [Releases](https://github.com/onion83/openspeedtest-r-client/releases) 下载对应平台的压缩包，解压后运行：
+
+```sh
+# Linux / macOS（amd64 示例，按实际平台选择包名）
+tar xzf openspeedtest-r-client-v*-linux-amd64.tar.gz
+./openspeedtest-r-client -s 192.168.1.20:3000
+
+# 仅上传，16 路并发，测试 30 秒
+./openspeedtest-r-client -s 192.168.1.20:3000 --tx-only -u 16 -t 30
+
+# 仅下载，不回传结果
+./openspeedtest-r-client -s 192.168.1.20:3000 --rx-only --no-report
+
+# Windows（PowerShell，通配符需先解析出具体文件名）
+$zip = Get-ChildItem openspeedtest-r-client-v*-windows-amd64.zip | Select-Object -First 1
+Expand-Archive $zip.FullName -DestinationPath ./ost-r-client -Force
+.\ost-r-client\openspeedtest-r-client.exe -s 192.168.1.20:3000
+```
+
+也可从源码构建（需 Rust 2024 edition 工具链）：
 
 ```sh
 cargo build --release
 ./target/release/openspeedtest-r-client -s 192.168.1.20:3000
-
-# 仅上传，16 路并发，测试 30 秒
-./target/release/openspeedtest-r-client -s 192.168.1.20:3000 --tx-only -u 16 -t 30
-
-# 仅下载，不回传结果
-./target/release/openspeedtest-r-client -s 192.168.1.20:3000 --rx-only --no-report
 ```
 
 默认连接 `127.0.0.1:3000`，上下行各 8 路并发，双向测试 30 秒。`-s` 填写 `主机:端口`；完整参数见 `--help` 或 [使用指南](docs/usage.md)。
