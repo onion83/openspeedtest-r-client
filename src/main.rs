@@ -268,16 +268,28 @@ async fn download_test(stats: Stats, config: Config, duration: Duration) {
         let ping_start = Instant::now();
 
         match sender.send_request(req).await {
-            Ok(res) => {
-                match res.collect().await {
-                    Ok(body) => {
-                        let latency = ping_start.elapsed().as_millis() as u64;
-                        let bytes = body.to_bytes();
-                        stats.add_latency(latency);
-                        stats.add_download_bytes(bytes.len() as u64);
-                        errors = 0;
+            Ok(mut res) => {
+                // 流式逐帧计数，读完即弃：原 collect() 把整包
+                // （现 256MB）拼进内存再计数，分配+拷贝吃满 CPU，
+                // 单工下行被客户端自己限速。
+                let mut got: u64 = 0;
+                let mut ok = true;
+                while let Some(frame) = res.frame().await {
+                    match frame {
+                        Ok(f) => {
+                            if let Some(data) = f.data_ref() {
+                                got += data.len() as u64;
+                            }
+                        }
+                        Err(_) => { ok = false; break; }
                     }
-                    Err(_) => {
+                }
+                if ok {
+                    let latency = ping_start.elapsed().as_millis() as u64;
+                    stats.add_latency(latency);
+                    stats.add_download_bytes(got);
+                    errors = 0;
+                } else {
                         errors += 1;
                         if errors > 3 {
                             if let Ok(new_sender) = pool.get_connection().await {
@@ -290,7 +302,6 @@ async fn download_test(stats: Stats, config: Config, duration: Duration) {
                                 errors = 0;
                             }
                         }
-                    }
                 }
             }
             Err(_) => {
